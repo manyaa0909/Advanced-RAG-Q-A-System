@@ -135,26 +135,12 @@ st.markdown("""
 # ==============================
 # SAVE & LOAD CHAT HISTORY
 # ==============================
-CHAT_FILE = "chat_history.json"
+
 
 def save_chat_history(history):
-    simplified = []
-    for chat in history:
-        simplified.append({
-            "question": chat["question"],
-            "answer": chat["answer"],
-            "sources": [
-                s if isinstance(s, str) else s.page_content[:300]
-                for s in chat["sources"]
-            ]
-        })
-    with open(CHAT_FILE, "w") as f:
-        json.dump(simplified, f, indent=2)
+    pass
 
 def load_chat_history():
-    if os.path.exists(CHAT_FILE):
-        with open(CHAT_FILE, "r") as f:
-            return json.load(f)
     return []
 
 
@@ -179,7 +165,7 @@ def process_uploaded_pdf(uploaded_file):
 # SESSION STATE
 # ==============================
 if "chat_history" not in st.session_state:
-    st.session_state.chat_history = load_chat_history()
+    st.session_state.chat_history = []  # fresh for every new user
 
 if "pdf_processed" not in st.session_state:
     st.session_state.pdf_processed = os.path.exists("faiss_index")
@@ -225,8 +211,7 @@ if not st.session_state.pdf_processed or st.session_state.show_upload:
             st.session_state.show_upload = False
             st.session_state.uploaded_filename = uploaded_file.name
             st.session_state.chat_history = []
-            if os.path.exists(CHAT_FILE):
-                os.remove(CHAT_FILE)
+             
         st.success(f"✅ **{uploaded_file.name}** processed! {pages} pages → {chunks} chunks. Now ask your questions!")
         st.rerun()
 

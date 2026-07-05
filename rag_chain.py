@@ -15,8 +15,17 @@ import os
 # ==============================
 # LOAD ENVIRONMENT VARIABLES
 # ==============================
+# Works both locally (.env) and on Streamlit Cloud (secrets)
+# Works both locally (.env) and on Streamlit Cloud (secrets)
 load_dotenv()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+
+if not GROQ_API_KEY:
+    try:
+        import streamlit as st
+        GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
+    except:
+        raise ValueError("GROQ_API_KEY not found! Add it to .env or Streamlit Secrets.")
 
 
 # ==============================
