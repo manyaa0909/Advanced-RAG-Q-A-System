@@ -3,7 +3,10 @@
 import streamlit as st
 import json
 import os
+import tempfile
 from rag_chain import get_answer
+from ingest import split_documents, create_vector_store
+from langchain_community.document_loaders import PyPDFLoader
 
 # ==============================
 # PAGE CONFIGURATION
@@ -95,7 +98,6 @@ st.markdown("""
         border-radius: 10px;
         padding: 12px 16px;
         margin: 6px 0;
-        cursor: pointer;
         color: #e2e8f0 !important;
         font-size: 1rem !important;
     }
@@ -136,7 +138,6 @@ st.markdown("""
 CHAT_FILE = "chat_history.json"
 
 def save_chat_history(history):
-    """Saves chat history to a JSON file on disk"""
     simplified = []
     for chat in history:
         simplified.append({
@@ -151,11 +152,27 @@ def save_chat_history(history):
         json.dump(simplified, f, indent=2)
 
 def load_chat_history():
-    """Loads chat history from JSON file if it exists"""
     if os.path.exists(CHAT_FILE):
         with open(CHAT_FILE, "r") as f:
             return json.load(f)
     return []
+
+
+# ==============================
+# PROCESS UPLOADED PDF
+# ==============================
+def process_uploaded_pdf(uploaded_file):
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+        tmp.write(uploaded_file.read())
+        tmp_path = tmp.name
+
+    loader = PyPDFLoader(tmp_path)
+    documents = loader.load()
+    chunks = split_documents(documents)
+    create_vector_store(chunks)
+
+    os.unlink(tmp_path)
+    return len(documents), len(chunks)
 
 
 # ==============================
@@ -164,63 +181,110 @@ def load_chat_history():
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = load_chat_history()
 
+if "pdf_processed" not in st.session_state:
+    st.session_state.pdf_processed = os.path.exists("faiss_index")
+
+if "uploaded_filename" not in st.session_state:
+    st.session_state.uploaded_filename = None
+
+if "show_upload" not in st.session_state:
+    st.session_state.show_upload = False
+
 
 # ==============================
 # HEADER
 # ==============================
 st.markdown('<h1 class="main-title">🧠 DocuMind AI</h1>', unsafe_allow_html=True)
-st.markdown('<p class="subtitle">Upload your documents. Ask anything. Get instant AI-powered answers.</p>', unsafe_allow_html=True)
+st.markdown('<p class="subtitle">Upload any PDF. Ask anything. Get instant AI-powered answers.</p>', unsafe_allow_html=True)
 st.divider()
 
 
 # ==============================
-# DISPLAY CHAT HISTORY
+# UPLOAD SECTION
 # ==============================
-for chat in st.session_state.chat_history:
-    with st.chat_message("user", avatar="👤"):
-        st.markdown(f"**{chat['question']}**")
+if not st.session_state.pdf_processed or st.session_state.show_upload:
 
-    with st.chat_message("assistant", avatar="🧠"):
-        st.markdown(chat["answer"])
-        with st.expander("📄 View Source Chunks"):
-            for i, source in enumerate(chat["sources"]):
-                content = source if isinstance(source, str) else source.page_content[:300]
-                st.markdown(
-                    f'<div class="chunk-box"><b>Chunk {i+1}:</b><br>{content}...</div>',
-                    unsafe_allow_html=True
-                )
+    st.markdown("### 📄 Upload Your PDF to Get Started")
 
+    # Show cancel button only if a doc is already loaded
+    if st.session_state.pdf_processed and st.session_state.show_upload:
+        if st.button("❌ Cancel — Go Back to Chat"):
+            st.session_state.show_upload = False
+            st.rerun()
 
-# ==============================
-# CHAT INPUT
-# ==============================
-question = st.chat_input("💬 Ask a question about your documents...")
+    uploaded_file = st.file_uploader(
+        "Choose a PDF file",
+        type="pdf",
+        help="Upload any PDF document to start asking questions"
+    )
 
-if question:
-    with st.chat_message("user", avatar="👤"):
-        st.markdown(f"**{question}**")
+    if uploaded_file is not None:
+        with st.spinner(f"⚙️ Processing **{uploaded_file.name}**... This may take a minute."):
+            pages, chunks = process_uploaded_pdf(uploaded_file)
+            st.session_state.pdf_processed = True
+            st.session_state.show_upload = False
+            st.session_state.uploaded_filename = uploaded_file.name
+            st.session_state.chat_history = []
+            if os.path.exists(CHAT_FILE):
+                os.remove(CHAT_FILE)
+        st.success(f"✅ **{uploaded_file.name}** processed! {pages} pages → {chunks} chunks. Now ask your questions!")
+        st.rerun()
 
-    with st.chat_message("assistant", avatar="🧠"):
-        with st.spinner("🔍 Searching documents and generating answer..."):
-            answer, sources = get_answer(question)
+else:
+    # ==============================
+    # CURRENT DOCUMENT INFO
+    # ==============================
+    if st.session_state.uploaded_filename:
+        st.info(f"📄 Current document: **{st.session_state.uploaded_filename}**")
 
-        st.markdown(answer)
-        st.markdown(f'<span class="badge">📚 {len(sources)} source chunks used</span>', unsafe_allow_html=True)
+    # ==============================
+    # DISPLAY CHAT HISTORY
+    # ==============================
+    for chat in st.session_state.chat_history:
+        with st.chat_message("user", avatar="👤"):
+            st.markdown(f"**{chat['question']}**")
+        with st.chat_message("assistant", avatar="🧠"):
+            st.markdown(chat["answer"])
+            with st.expander("📄 View Source Chunks"):
+                for i, source in enumerate(chat["sources"]):
+                    content = source if isinstance(source, str) else source.page_content[:300]
+                    st.markdown(
+                        f'<div class="chunk-box"><b>Chunk {i+1}:</b><br>{content}...</div>',
+                        unsafe_allow_html=True
+                    )
 
-        with st.expander("📄 View Source Chunks"):
-            for i, source in enumerate(sources):
-                st.markdown(
-                    f'<div class="chunk-box"><b>Chunk {i+1}:</b><br>{source.page_content[:300]}...</div>',
-                    unsafe_allow_html=True
-                )
+    # ==============================
+    # CHAT INPUT
+    # ==============================
+    question = st.chat_input("💬 Ask a question about your document...")
 
-    # Save to session + file
-    st.session_state.chat_history.append({
-        "question": question,
-        "answer": answer,
-        "sources": sources
-    })
-    save_chat_history(st.session_state.chat_history)
+    if question:
+        with st.chat_message("user", avatar="👤"):
+            st.markdown(f"**{question}**")
+
+        with st.chat_message("assistant", avatar="🧠"):
+            with st.spinner("🔍 Searching document and generating answer..."):
+                answer, sources = get_answer(question)
+
+            st.markdown(answer)
+            st.markdown(
+                f'<span class="badge">📚 {len(sources)} source chunks used</span>',
+                unsafe_allow_html=True
+            )
+
+            with st.expander("📄 View Source Chunks"):
+                for i, source in enumerate(sources):
+                    st.markdown(
+                        f'<div class="chunk-box"><b>Chunk {i+1}:</b><br>{source.page_content[:300]}...</div>',
+                        unsafe_allow_html=True
+                    )
+
+        st.session_state.chat_history.append({
+            "question": question,
+            "answer": answer,
+            "sources": sources
+        })
+        save_chat_history(st.session_state.chat_history)
 
 
 # ==============================
@@ -230,38 +294,47 @@ with st.sidebar:
     st.markdown("## 🧠 DocuMind AI")
     st.divider()
 
-    # ---- CHAT HISTORY SECTION ----
-    st.markdown("### 🕓 Previous Chats")
+    # Document section
+    if st.session_state.pdf_processed:
+        st.markdown("### 📄 Document")
+        if st.session_state.uploaded_filename:
+            st.markdown(f"**Current:** {st.session_state.uploaded_filename}")
+        if st.button("📤 Upload New Document"):
+            st.session_state.show_upload = True
+            st.rerun()
+        st.divider()
 
+    # Previous chats
+    st.markdown("### 🕓 Previous Chats")
     if st.session_state.chat_history:
         for i, chat in enumerate(reversed(st.session_state.chat_history)):
-            # Show last 10 chats
             if i >= 10:
                 break
-            # Truncate long questions
             short_q = chat["question"][:45] + "..." if len(chat["question"]) > 45 else chat["question"]
             st.markdown(
                 f'<div class="history-box">💬 {short_q}</div>',
                 unsafe_allow_html=True
             )
     else:
-        st.markdown('<p style="color:#94a3b8;">No chats yet. Ask your first question!</p>', unsafe_allow_html=True)
+        st.markdown(
+            '<p style="color:#94a3b8;">No chats yet. Ask your first question!</p>',
+            unsafe_allow_html=True
+        )
 
     st.divider()
 
-    # ---- HOW IT WORKS ----
     st.markdown("### ⚙️ How It Works")
     st.markdown("""
-    1. 📄 **Load** — PDFs split into chunks
-    2. 🔢 **Embed** — Chunks converted to vectors
-    3. 🗄️ **Store** — Saved in FAISS database
-    4. 🔍 **Search** — Top 3 relevant chunks retrieved
-    5. 🤖 **Answer** — Groq LLM generates response
+    1. 📄 **Upload** — Your PDF is loaded
+    2. ✂️ **Split** — Cut into small chunks
+    3. 🔢 **Embed** — Chunks → vectors
+    4. 🗄️ **Store** — Saved in FAISS
+    5. 🔍 **Search** — Top 3 chunks retrieved
+    6. 🤖 **Answer** — Groq LLM responds
     """)
 
     st.divider()
 
-    # ---- TECH STACK ----
     st.markdown("### 🛠️ Tech Stack")
     st.markdown("""
     - 🔗 **LangChain** — RAG pipeline
@@ -273,7 +346,6 @@ with st.sidebar:
 
     st.divider()
 
-    # ---- CLEAR BUTTON ----
     if st.button("🗑️ Clear Chat History"):
         st.session_state.chat_history = []
         if os.path.exists(CHAT_FILE):
